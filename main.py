@@ -13,6 +13,7 @@ print("### MAIN.PY V8 (MASSAKOSTIS) ACTIVE ###")
 #       - päivämäärät muodossa pp.kk.vvvv myös huoneistosivuilla
 #       - puuttuvat perustiedot eivät kaada raportin luontia
 #       - ääkköset huoneistotunnuksissa (slugify sama kuin frontendissä)
+#       - välittömästi huomiota vaativat kohteet merkitään KL-sarakkeeseen (!)
 ###############################################################################
 
 from fastapi import FastAPI, UploadFile, File, Form, Body, Response
@@ -537,8 +538,10 @@ class Doc:
     # ----------------------------------------------------------
     #  Huoneistosivun 3-sarakkeinen taulukko, v7:n ulkoasu
     # ----------------------------------------------------------
-    def apt_table(self, y, rows, col_widths):
+    def apt_table(self, y, rows, col_widths, alerts=None):
+        """alerts = rivi-indeksit, joiden KL-sarakkeeseen tulostetaan punainen huutomerkki."""
         pdf = self.pdf
+        alerts = alerts or set()
         FONT_SIZE = 9
         LEADING = 12
         CELL_PADDING = 4
@@ -572,6 +575,11 @@ class Doc:
                 for line in lines:
                     pdf.drawString(x + 6, ty, line)
                     ty -= LEADING
+                if i == 1 and idx in alerts and not is_header:
+                    kl_w = stringWidth(lines[0], "Arial", FONT_SIZE) if lines and lines[0] else 0
+                    pdf.setFillColor(COLOR_ALERT)
+                    pdf.setFont("Arial-Bold", FONT_SIZE + 2)
+                    pdf.drawString(x + 6 + kl_w + (4 if kl_w else 0), cur_y - CELL_PADDING - FONT_SIZE, "!")
                 x += col_widths[i]
             pdf.setStrokeColor(COLOR_GRID)
             pdf.setLineWidth(0.5)
@@ -866,10 +874,14 @@ def draw_huoneisto(doc, kohde_id, apt, data, kohde):
 
     # ---- Tarkastuskohteet ----
     rows = [["Tarkastuskohde", "KL", "Havainnot ja toimenpiteet"]]
+    alerts = set()
     for key, label in TARKASTUSKOHTEET:
         kl = clean(data.get(f"kuntoluokka__{key}"))
-        if key in VALINNAISET and not kl:
+        huomio = clean(data.get(f"{key}_huomio")) == "Kyllä"
+        if key in VALINNAISET and not kl and not huomio:
             continue
+        if huomio:
+            alerts.add(len(rows))
         hav, toim = osio_tekstit(data, key)
         if not hav and not toim:
             teksti = "Havainnot: Ei havaittu puutteita"
@@ -883,7 +895,7 @@ def draw_huoneisto(doc, kohde_id, apt, data, kohde):
         rows.append([label, kl, teksti])
 
     col_widths = [TABLE_WIDTH * 0.15, TABLE_WIDTH * 0.10, TABLE_WIDTH * 0.75]
-    y = doc.apt_table(table_start_y, rows, col_widths)
+    y = doc.apt_table(table_start_y, rows, col_widths, alerts)
 
     # ---- Käyttöikä + kokonaiskunto ----
     kayttoika = clean(data.get("kayttoika_jaljella")) or "–"
@@ -899,6 +911,17 @@ def draw_huoneisto(doc, kohde_id, apt, data, kohde):
         teksti = f"Arvioitu jäljellä oleva käyttöikä on {kayttoika}"
     pdf.drawString(TABLE_X, text_y, teksti)
     pdf.drawRightString(TABLE_X + TABLE_WIDTH, text_y, f"Kokonaiskuntoluokka: {kokonaiskunto}")
+
+    if alerts:
+        text_y -= 15
+        if text_y < MIN_BOTTOM_MARGIN - 30:
+            text_y = doc.new_page()
+        pdf.setFont("Arial-Bold", 11)
+        pdf.setFillColor(COLOR_ALERT)
+        pdf.drawString(TABLE_X, text_y - 1, "!")
+        pdf.setFont("Arial", 9)
+        pdf.setFillColor(COLOR_TEXT)
+        pdf.drawString(TABLE_X + 9, text_y, "= välittömästi huomiota vaativa")
 
     # ---- Muut havainnot ----
     muu = clean(data.get("muukommentti"))
