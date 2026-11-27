@@ -182,6 +182,20 @@ async def upload_image(
     return {"status": "ok", "saved": key}
 
 
+IMAGE_NAME_RE = re.compile(r"^kuva\d(_orig)?\.jpg$")
+
+
+@app.get("/get-image/{kohde_id}/{huoneisto_slug}/{filename}")
+async def get_image(kohde_id: str, huoneisto_slug: str, filename: str):
+    """Kuva piirtotyökalulle backendin kautta (CORS kunnossa, canvas ei 'saastu')."""
+    if not IMAGE_NAME_RE.match(filename):
+        return Response(status_code=400)
+    b = r2_get_bytes(f"kohteet/{kohde_id}/huoneistot/{slugify(huoneisto_slug)}/{filename}")
+    if not b:
+        return Response(status_code=404)
+    return Response(b, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 class DeleteImageRequest(BaseModel):
     kohdeId: str
     huoneisto: str
