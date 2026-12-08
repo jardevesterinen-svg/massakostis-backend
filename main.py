@@ -14,6 +14,7 @@ print("### MAIN.PY V8 (MASSAKOSTIS) ACTIVE ###")
 #       - puuttuvat perustiedot eivät kaada raportin luontia
 #       - ääkköset huoneistotunnuksissa (slugify sama kuin frontendissä)
 #       - välittömästi huomiota vaativat kohteet merkitään KL-sarakkeeseen (!)
+#       - kuntoluokka on oletuksena 4, jos kohteessa ei ole havaintoja
 ###############################################################################
 
 from fastapi import FastAPI, UploadFile, File, Form, Body, Response
@@ -318,6 +319,9 @@ TARKASTUSKOHTEET = [
     ("sauna", "Sauna"),
     ("keittiö", "Keittiö"),
 ]
+# Kuntoluokka, joka tulostuu tarkastuskohteelle, jolla ei ole havaintoja eikä valittua kuntoluokkaa
+KL_OLETUS = "4"
+
 # Nämä tulostuvat vain, jos niille on valittu kuntoluokka
 VALINNAISET = {"sauna", "erillis-wc", "keittiö"}
 
@@ -897,6 +901,10 @@ def draw_huoneisto(doc, kohde_id, apt, data, kohde):
         if huomio:
             alerts.add(len(rows))
         hav, toim = osio_tekstit(data, key)
+        # Oletus: kuntoluokka 4, jos kohteelle ei ole valittu kuntoluokkaa eikä kirjattu
+        # havaintoja, toimenpiteitä tai huomiota (valinnaisille kohteille ei oletusta).
+        if not kl and not hav and not toim and not huomio and key not in VALINNAISET:
+            kl = KL_OLETUS
         if not hav and not toim:
             teksti = "Havainnot: Ei havaittu puutteita"
         else:
