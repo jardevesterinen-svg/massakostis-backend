@@ -28,7 +28,7 @@ import re
 import json
 import traceback
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
@@ -219,15 +219,21 @@ async def delete_image(req: DeleteImageRequest):
 
 @app.get("/list-kohteet")
 async def list_kohteet():
+    """kohteet = tunnukset uusimmasta muutoksesta vanhimpaan,
+    muutettu = {tunnus: viimeisimmän muutoksen aika (ISO, UTC)}."""
     try:
-        return {"kohteet": _list_kohteet()}
+        muutettu = _list_kohteet()
+        kohteet = sorted(muutettu, key=lambda k: (muutettu[k], k), reverse=True)
+        return {"kohteet": kohteet, "muutettu": muutettu}
     except Exception as e:
         print("LIST ERROR:", e)
         return {"kohteet": [], "error": str(e)}
 
 
 def _list_kohteet():
-    kohteet = set()
+    """Kohteen muutosaika = sen tiedostojen uusin LastModified.
+    Raportin luonti (raportti.pdf) ei lasketa muutokseksi."""
+    muutettu = {}
     continuation = None
     while True:
         params = {"Bucket": R2_BUCKET, "Prefix": "kohteet/"}
@@ -236,13 +242,21 @@ def _list_kohteet():
         resp = s3.list_objects_v2(**params)
         for obj in resp.get("Contents", []):
             parts = obj.get("Key", "").split("/")
-            if len(parts) >= 3 and parts[1].strip():
-                kohteet.add(parts[1])
+            if len(parts) < 3 or not parts[1].strip():
+                continue
+            kid = parts[1]
+            muutettu.setdefault(kid, "")
+            if parts[-1] == "raportti.pdf":
+                continue
+            lm = obj.get("LastModified")
+            iso = lm.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if lm else ""
+            if iso > muutettu[kid]:
+                muutettu[kid] = iso
         if resp.get("IsTruncated"):
             continuation = resp.get("NextContinuationToken")
         else:
             break
-    return sorted(kohteet)
+    return muutettu
 
 # ==========================================================
 #  6) HUONEISTOPOHJAT (säilytetty yhteensopivuuden vuoksi)
