@@ -233,13 +233,25 @@ async def list_kohteet():
         return {"kohteet": [], "error": str(e)}
 
 
+# Välimuisti: {kohde: (metadata.json:n LastModified, {"nimi", "paiva"})}.
+# Nimi haetaan uudelleen vain, kun kohteen metadata on muuttunut.
+_NIMI_CACHE = {}
+_META_LM = {}
+
+
 def _kohteiden_nimet(kohteet):
     from concurrent.futures import ThreadPoolExecutor
 
     def hae(kid):
+        lm = _META_LM.get(kid, "")
+        cached = _NIMI_CACHE.get(kid)
+        if cached and cached[0] == lm and lm:
+            return kid, cached[1]
         meta = r2_get_json(f"kohteet/{kid}/metadata.json") or {}
         k = meta.get("kohde") or {}
-        return kid, {"nimi": (k.get("nimi") or "").strip(), "paiva": k.get("paiva") or ""}
+        tieto = {"nimi": (k.get("nimi") or "").strip(), "paiva": k.get("paiva") or ""}
+        _NIMI_CACHE[kid] = (lm, tieto)
+        return kid, tieto
 
     with ThreadPoolExecutor(max_workers=16) as ex:
         return dict(ex.map(hae, kohteet))
@@ -261,6 +273,8 @@ def _list_kohteet():
                 continue
             kid = parts[1]
             muutettu.setdefault(kid, "")
+            if len(parts) == 3 and parts[2] == "metadata.json" and obj.get("LastModified"):
+                _META_LM[kid] = obj["LastModified"].isoformat()
             if parts[-1] == "raportti.pdf":
                 continue
             lm = obj.get("LastModified")
