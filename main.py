@@ -15,6 +15,7 @@ print("### MAIN.PY V8 (MASSAKOSTIS) ACTIVE ###")
 #       - ääkköset huoneistotunnuksissa (slugify sama kuin frontendissä)
 #       - välittömästi huomiota vaativat kohteet merkitään KL-sarakkeeseen (!)
 #       - kuntoluokka on oletuksena 4, jos kohteessa ei ole havaintoja
+#       - valinnainen kuvien pienennys raportissa (?ppi=150)
 ###############################################################################
 
 from fastapi import FastAPI, UploadFile, File, Form, Body, Response
@@ -440,6 +441,33 @@ def osio_tekstit(data, key):
     return hav, toim
 
 # ==========================================================
+#  KUVAT (valinnainen pienennys tiettyyn ppi-tarkkuuteen)
+# ==========================================================
+
+def image_size(raw):
+    from PIL import Image
+    with Image.open(io.BytesIO(raw)) as im:
+        return im.size
+
+
+def image_for(raw, draw_w, draw_h, ppi=None):
+    """ImageReader kuvasta. Jos ppi on annettu, kuva pienennetään niin, että sen
+    tarkkuus raportissa (piirtokoko pisteinä, 72 pt = 1 tuuma) on ppi.
+    Pienempää kuvaa ei suurenneta. Tallennettuun kuvaan ei kosketa."""
+    if ppi:
+        from PIL import Image
+        tw = max(1, round(draw_w / 72 * ppi))
+        th = max(1, round(draw_h / 72 * ppi))
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width > tw * 1.05:
+                out = io.BytesIO()
+                im.convert("RGB").resize((tw, th), Image.LANCZOS).save(out, "JPEG", quality=82, optimize=True)
+                out.seek(0)
+                return ImageReader(out)
+    return ImageReader(io.BytesIO(raw))
+
+
+# ==========================================================
 #  SIVUN OSAT
 # ==========================================================
 
@@ -484,8 +512,9 @@ def make_apartment_header(apt, kohde):
 class Doc:
     """Sivunumerot, alatunnisteet ja sivunvaihdot yhdessä paikassa."""
 
-    def __init__(self, pdf):
+    def __init__(self, pdf, ppi=None):
         self.pdf = pdf
+        self.ppi = ppi          # None = kuvat alkuperäisessä tarkkuudessa
         self.page = 1
         self.header_fn = draw_stone_header
 
@@ -670,8 +699,7 @@ def draw_cover(doc, kohde, kansikuva):
 
     if kansikuva:
         try:
-            img = ImageReader(io.BytesIO(kansikuva))
-            orig_w, orig_h = img.getSize()
+            orig_w, orig_h = image_size(kansikuva)
             target_w = 500
             target_h = target_w * orig_h / orig_w
             # pystykuva ei saa valua alatunnisteen päälle
@@ -679,6 +707,7 @@ def draw_cover(doc, kohde, kansikuva):
             if target_h > max_h:
                 target_h = max_h
                 target_w = target_h * orig_w / orig_h
+            img = image_for(kansikuva, target_w, target_h, doc.ppi)
             pdf.drawImage(img, 40, h - 300 - target_h, width=target_w, height=target_h, mask="auto")
         except Exception as e:
             print("KANSIKUVA ERROR:", e)
@@ -811,36 +840,40 @@ def draw_yhteenveto(doc, huoneistot, apt_data):
 # ==========================================================
 
 def load_image(kohde_id, slug, n):
+    """Kuvan tavut ja koko pikseleinä, tai None."""
     b = r2_get_bytes(f"kohteet/{kohde_id}/huoneistot/{slug}/kuva{n}.jpg")
     if not b:
         return None
     try:
-        return ImageReader(io.BytesIO(b))
+        return b, image_size(b)
     except Exception:
         return None
 
 
-def fit_size(img, max_w, max_h):
-    ow, oh = img.getSize()
+def fit_size(size, max_w, max_h):
+    ow, oh = size
     scale = min(max_w / ow, max_h / oh)
     return ow * scale, oh * scale
 
 
-def draw_apartment_images(pdf, img1, img2):
+def draw_apartment_images(doc, img1, img2):
+    pdf = doc.pdf
     max_w = (CONTENT_WIDTH - CONTENT_GAP) / 2
     top = IMAGES_TOP_Y
     imgs = [i for i in (img1, img2) if i]
     if not imgs:
         return
-    sizes = [fit_size(i, max_w, IMAGE_MAX_DRAW_H) for i in imgs]
+    sizes = [fit_size(size, max_w, IMAGE_MAX_DRAW_H) for _, size in imgs]
     if len(imgs) == 2:
         # kumpikin kuva oman sarakkeensa keskelle (vaakakuvilla sama kuin v7)
-        for col, (img, (iw, ih)) in enumerate(zip(imgs, sizes)):
+        for col, ((raw, _), (iw, ih)) in enumerate(zip(imgs, sizes)):
             col_x = CONTENT_X + col * (max_w + CONTENT_GAP)
-            pdf.drawImage(img, col_x + (max_w - iw) / 2, top - ih, width=iw, height=ih, mask="auto")
+            pdf.drawImage(image_for(raw, iw, ih, doc.ppi), col_x + (max_w - iw) / 2, top - ih,
+                          width=iw, height=ih, mask="auto")
     else:
         iw, ih = sizes[0]
-        pdf.drawImage(imgs[0], CONTENT_X + (CONTENT_WIDTH - iw) / 2, top - ih, width=iw, height=ih, mask="auto")
+        pdf.drawImage(image_for(imgs[0][0], iw, ih, doc.ppi), CONTENT_X + (CONTENT_WIDTH - iw) / 2, top - ih,
+                      width=iw, height=ih, mask="auto")
 
 
 def draw_material_block(pdf, title, items, x, y):
@@ -862,7 +895,7 @@ def draw_huoneisto(doc, kohde_id, apt, data, kohde):
     doc.start_page(make_apartment_header(apt, kohde))
     slug = slugify(apt)
 
-    draw_apartment_images(pdf, load_image(kohde_id, slug, 1), load_image(kohde_id, slug, 2))
+    draw_apartment_images(doc, load_image(kohde_id, slug, 1), load_image(kohde_id, slug, 2))
 
     # ---- Ei tarkastettu ----
     if is_true(data.get("ei_tarkastettu")):
@@ -985,7 +1018,7 @@ async def pdf_options(kohde_id: str):
     })
 
 
-def build_report(kohde_id: str, metadata: dict) -> bytes:
+def build_report(kohde_id: str, metadata: dict, ppi=None) -> bytes:
     register_fonts()
     tilaaja = metadata.get("tilaaja") or {}
     kohde = metadata.get("kohde") or {}
@@ -998,7 +1031,7 @@ def build_report(kohde_id: str, metadata: dict) -> bytes:
     pdf = canvas.Canvas(buff, pagesize=A4)
     pdf.setTitle(f"Märkätilojen kosteuskartoitus – {kohde.get('nimi', '')}")
     pdf.setAuthor("Rakmentor Oy")
-    doc = Doc(pdf)
+    doc = Doc(pdf, ppi)
 
     draw_cover(doc, kohde, r2_get_bytes(f"kohteet/{kohde_id}/kansikuva.jpg"))
     draw_perustiedot(doc, tilaaja, kohde)
@@ -1011,15 +1044,18 @@ def build_report(kohde_id: str, metadata: dict) -> bytes:
 
 
 @app.post("/generate-report/{kohde_id}")
-async def generate_report(kohde_id: str):
+async def generate_report(kohde_id: str, ppi: int = 0):
+    """ppi > 0: raportin kuvat pienennetään tähän tarkkuuteen (esim. 150)."""
     try:
         metadata = r2_get_json(f"kohteet/{kohde_id}/metadata.json")
         if not metadata:
             return {"error": "metadata missing"}
-        pdf_bytes = build_report(kohde_id, metadata)
+        ppi = min(max(ppi, 72), 600) if ppi else None
+        pdf_bytes = build_report(kohde_id, metadata, ppi)
         r2_key = f"kohteet/{kohde_id}/raportti.pdf"
         s3.put_object(Bucket=R2_BUCKET, Key=r2_key, Body=pdf_bytes, ContentType="application/pdf")
-        return {"status": "ok", "url": f"{PUBLIC_URL}/{r2_key}"}
+        return {"status": "ok", "url": f"{PUBLIC_URL}/{r2_key}", "koko_kt": round(len(pdf_bytes) / 1024),
+                "ppi": ppi}
     except Exception as e:
         error_text = traceback.format_exc()
         print("PDF ERROR:")
