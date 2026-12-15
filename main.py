@@ -16,6 +16,7 @@ print("### MAIN.PY V8 (MASSAKOSTIS) ACTIVE ###")
 #       - välittömästi huomiota vaativat kohteet merkitään KL-sarakkeeseen (!)
 #       - kuntoluokka on oletuksena 4, jos kohteessa ei ole havaintoja
 #       - valinnainen kuvien pienennys raportissa (?ppi=150)
+#       - huoneistosivun ylätunnisteessa yhtiön nimi; kohdelistassa kohteiden nimet
 ###############################################################################
 
 from fastapi import FastAPI, UploadFile, File, Form, Body, Response
@@ -221,14 +222,39 @@ async def delete_image(req: DeleteImageRequest):
 @app.get("/list-kohteet")
 async def list_kohteet():
     """kohteet = tunnukset uusimmasta muutoksesta vanhimpaan,
-    muutettu = {tunnus: viimeisimmän muutoksen aika (ISO, UTC)}."""
+    muutettu = {tunnus: viimeisimmän muutoksen aika (ISO, UTC)},
+    nimet = {tunnus: {"nimi", "paiva"}} metadatasta (korjattu nimi näkyy listassa)."""
     try:
         muutettu = _list_kohteet()
         kohteet = sorted(muutettu, key=lambda k: (muutettu[k], k), reverse=True)
-        return {"kohteet": kohteet, "muutettu": muutettu}
+        return {"kohteet": kohteet, "muutettu": muutettu, "nimet": _kohteiden_nimet(kohteet)}
     except Exception as e:
         print("LIST ERROR:", e)
         return {"kohteet": [], "error": str(e)}
+
+
+# Välimuisti: {kohde: (metadata.json:n LastModified, {"nimi", "paiva"})}.
+# Nimi haetaan uudelleen vain, kun kohteen metadata on muuttunut.
+_NIMI_CACHE = {}
+_META_LM = {}
+
+
+def _kohteiden_nimet(kohteet):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def hae(kid):
+        lm = _META_LM.get(kid, "")
+        cached = _NIMI_CACHE.get(kid)
+        if cached and cached[0] == lm and lm:
+            return kid, cached[1]
+        meta = r2_get_json(f"kohteet/{kid}/metadata.json") or {}
+        k = meta.get("kohde") or {}
+        tieto = {"nimi": (k.get("nimi") or "").strip(), "paiva": k.get("paiva") or ""}
+        _NIMI_CACHE[kid] = (lm, tieto)
+        return kid, tieto
+
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        return dict(ex.map(hae, kohteet))
 
 
 def _list_kohteet():
@@ -247,6 +273,8 @@ def _list_kohteet():
                 continue
             kid = parts[1]
             muutettu.setdefault(kid, "")
+            if len(parts) == 3 and parts[2] == "metadata.json" and obj.get("LastModified"):
+                _META_LM[kid] = obj["LastModified"].isoformat()
             if parts[-1] == "raportti.pdf":
                 continue
             lm = obj.get("LastModified")
@@ -504,8 +532,7 @@ def make_apartment_header(apt, kohde):
         pdf.setFont("Arial", 9)
         pdf.drawRightString(info_x, y, f"Tarkastuspäivä: {format_date(kohde.get('paiva'))}")
         y -= 11
-        osoite = ", ".join(p for p in [kohde.get("osoite", ""), kohde.get("postitoimipaikka", "")] if p)
-        pdf.drawRightString(info_x, y, osoite)
+        pdf.drawRightString(info_x, y, kohde.get("nimi", ""))
     return header
 
 
